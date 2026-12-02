@@ -68,7 +68,9 @@ void LazyThetaPlanner::activate()
 
   // Pre-allocate vector pools once on activation
   node_pool_.resize(map_size);
-  node_visited_id_.resize(map_size);
+  node_initialized_.resize(map_size);
+  g_cost_cache_.resize(map_size);
+  visited_.resize(map_size);
 
   RCLCPP_INFO_STREAM(logger_, "Plugin Activated Successfully");
 }
@@ -86,8 +88,14 @@ void LazyThetaPlanner::cleanup()
   node_pool_.clear();
   node_pool_.shrink_to_fit();
 
-  node_visited_id_.clear();
-  node_visited_id_.shrink_to_fit();
+  node_initialized_.clear();
+  node_initialized_.shrink_to_fit();
+
+  g_cost_cache_.clear();
+  g_cost_cache_.shrink_to_fit();
+
+  visited_.clear();
+  visited_.shrink_to_fit();
 
   costmap_ros_.reset();
 
@@ -121,18 +129,22 @@ nav_msgs::msg::Path LazyThetaPlanner::createPlan(
   // Atomically refresh metadata struct
   costmap_meta_.update(costmap);
 
-  unsigned int current_map_size = costmap_meta_.size_x * costmap_meta_.size_y;
+  unsigned int map_size = costmap_meta_.size_x * costmap_meta_.size_y;
 
   // Fallback memory check in case the costmap dynamically resizes during runtime
-  if (node_pool_.size() != current_map_size) {
-    node_pool_.resize(current_map_size);
-    node_visited_id_.resize(current_map_size);
+  if (node_pool_.size() != map_size) {
+    node_pool_.resize(map_size);
+    node_initialized_.resize(map_size);
+    g_cost_cache_.resize(map_size);
+    visited_.resize(map_size);
   }
 
   // --- FAST FLAT MEMORY RESETS ---
-  std::fill(node_visited_id_.begin(),node_visited_id_.end(), 0);
+  std::fill(node_initialized_.begin(), node_initialized_.end(), false);
+  std::fill(visited_.begin(), visited_.end(), false);
+  std::fill(g_cost_cache_.begin(), g_cost_cache_.end(), -1.0);
+
   const unsigned char* char_map = costmap->getCharMap();
-  run_id_++;
 
   // Start & Goal Node Setup
   GridNode raw_start = poseToGrid(start.pose);
@@ -205,9 +217,6 @@ nav_msgs::msg::Path LazyThetaPlanner::createPlan(
 
 
 
-
-
-
 GridNode* LazyThetaPlanner::runLazyTheta(
   GridNode* start_node,
   GridNode* goal_node,
@@ -215,13 +224,14 @@ GridNode* LazyThetaPlanner::runLazyTheta(
   const unsigned char* char_map,
   unsigned int size_x)
 {
+  int sid = gridToMapIndex(*start_node);
 
   start_node->g_cost = 0.0;
   start_node->h_cost = euclidean_distance(*start_node, *goal_node);
-  start_node->is_in_queue = true;
   start_node->parent = start_node;
 
   open_queue_.push(start_node);
+  g_cost_cache_[sid] = 0.0;
 
   while (!open_queue_.empty())
   {
@@ -233,18 +243,50 @@ GridNode* LazyThetaPlanner::runLazyTheta(
     GridNode* current = open_queue_.top();
     open_queue_.pop();
 
-    current->is_in_queue = false;
+    int cid = gridToMapIndex(*current);
 
-    if (current->parent && current->parent->parent && current->parent != current)
+    if (visited_[cid]) {
+      continue;
+    }
+
+    if (current->g_cost > g_cost_cache_[cid]) {
+      continue;
+    }
+
+    if (current->parent && current->parent->parent)
     {
-      GridNode* grand_parent = current->parent->parent;
-      if (lineOfSight(current, grand_parent, char_map, size_x))
+      auto actual_grandparent = current->parent->parent;
+      if (lineOfSight(current, actual_grandparent, char_map, size_x))
       {
-        double current_g_cost = grand_parent->g_cost + (euclidean_distance(*current, *grand_parent) * getGridCost(*current, char_map));
-        if (current_g_cost < current->g_cost)
+        current->parent = actual_grandparent;
+      }
+      else
+      {
+        double min_g = std::numeric_limits<double>::infinity();
+        GridNode* best_fallback_parent = nullptr;
+
+        for (const auto & d : dirs)
         {
-          current->parent = grand_parent;
-          current->g_cost = current_g_cost;
+          int nx = current->x + d.dx;
+          int ny = current->y + d.dy;
+          int nid = gridToMapIndex(nx, ny);
+
+          if (isGridOnMap(nx, ny) && isMapCellFree(nx, ny, char_map) && visited_[nid])
+          {
+            GridNode* nbr_node = &node_pool_[nid];
+            double g_val = g_cost_cache_[nid];
+            double cost_to_active = g_val + (d.dist * getGridCost(*current, char_map));
+            if (cost_to_active < min_g) {
+              min_g = cost_to_active;
+              best_fallback_parent = nbr_node;
+            }
+          }
+        }
+
+        if (best_fallback_parent) {
+          current->g_cost = min_g;
+          g_cost_cache_[cid] = min_g;
+          current->parent = best_fallback_parent;
         }
       }
     }
@@ -254,54 +296,51 @@ GridNode* LazyThetaPlanner::runLazyTheta(
       return current;
     }
 
+    visited_[cid] = true;
+
     for (const auto & d : dirs)
     {
       int nx = current->x + d.dx;
       int ny = current->y + d.dy;
+      int nid = gridToMapIndex(nx, ny);
 
-      GridNode* nbr_node = get_node_from_pool(nx, ny);
+      if (isGridOnMap(nx, ny) && isMapCellFree(nx, ny, char_map) && !visited_[nid]) {
+        GridNode* assumed_grandparent = current->parent ? current->parent : current;
+        GridNode* neighbor_node = get_node_from_pool(nx, ny);
 
-      if (isGridOnMap(*nbr_node) && isMapCellFree(*nbr_node, char_map)) {
-        double g_cost = current->g_cost + (d.dist * getGridCost(*nbr_node, char_map));
-        double h_cost = euclidean_distance(*nbr_node, *goal_node);
-        double f_cost = g_cost + h_cost;
+        double new_g_cost = assumed_grandparent->g_cost + (euclidean_distance(*neighbor_node, *assumed_grandparent) * getGridCost(*neighbor_node, char_map));
+        double nbr_g_cost = g_cost_cache_[nid];
 
-        if ((nbr_node->g_cost + nbr_node->h_cost) > f_cost)
+        if (nbr_g_cost < 0.0 || new_g_cost < nbr_g_cost)
         {
-          nbr_node->g_cost = g_cost;
-          nbr_node->h_cost = h_cost;
-          nbr_node->parent = current;
+          g_cost_cache_[nid] = new_g_cost;
 
-          if(!nbr_node->is_in_queue){
-            nbr_node->is_in_queue = true;
-            open_queue_.push(nbr_node);
-          }
+          neighbor_node->g_cost = new_g_cost;
+          neighbor_node->h_cost = euclidean_distance(*neighbor_node, *goal_node);
+          neighbor_node->parent = current;
+
+          open_queue_.push(neighbor_node);
         }
       }
     }
-
   }
 
+  clearQueue();
   return nullptr;
 }
-
-
 
 
 
 GridNode* LazyThetaPlanner::get_node_from_pool(int x, int y) {
   int index = gridToMapIndex(x, y);
   GridNode* node = &node_pool_[index];
-  if (node_visited_id_[index] != run_id_) 
-  {
+  if (!node_initialized_[index]) {
     node->x = x;
     node->y = y;
-    node->g_cost = std::numeric_limits<double>::infinity();
+    node->g_cost = std::numeric_limits<double>::max();
     node->h_cost = 0.0;
     node->parent = nullptr;
-    node->is_in_queue = false;
-
-    node_visited_id_[index] = run_id_;
+    node_initialized_[index] = true;
   }
   return node;
 };
