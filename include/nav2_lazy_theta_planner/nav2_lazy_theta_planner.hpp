@@ -38,7 +38,6 @@ struct GridNode
 
   double g_cost{0.0};
   double h_cost{0.0};
-  bool is_in_queue{false};
   GridNode *parent{nullptr};
 
   GridNode(int _x = 0, int _y = 0) : x(_x), y(_y) {}
@@ -354,25 +353,10 @@ protected:
    */
   CostmapMeta costmap_meta_;
 
-  /**
-   * @brief Pool of grid nodes used during path search.
-   *
-   * Nodes are reused to reduce memory allocation overhead
-   * during repeated search operations.
-   */
-  std::vector<GridNode> node_pool_;
-
-  /**
-   * @brief Stores visitation identifiers for grid nodes.
-   *
-   * Used to track node usage across search iterations.
-   */
-  std::vector<int> node_visited_id_;
-
-  /**
-   * @brief Identifier for the current search iteration.
-   */
-  int run_id_ = 0;
+  std::vector<GridNode> node_pool_; ///< Pool of grid nodes used during path search.
+  std::vector<bool> node_initialized_; ///< Pool of grid nodes used during path search.
+  std::vector<double> g_cost_cache_; ///< Pool of grid nodes used during path search.
+  std::vector<bool> visited_; ///< Pool of grid nodes used during path search.
 
   /**
    * @brief OPEN list containing nodes awaiting expansion.

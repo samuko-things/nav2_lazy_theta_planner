@@ -1,6 +1,6 @@
 ## Nav2 Lazy Theta Planner (ROS2)
 
-*A lightweight Lazy Theta-P planner for ROS 2 Nav2.*
+_A lightweight Lazy Theta* planner for ROS 2 Nav2._
 
 ![planner_test](./lazy_theta_planner_2wd_test.gif)
 
@@ -18,7 +18,7 @@ The planner is experimental and open for anyone to try, test, and contribute to.
 
 - **Straight paths**: Reduces unnecessary turns and grid-aligned movement.
 
-- **Lazy Theta-P**: Uses lazy line-of-sight checking to reduce computational overhead (uses same algorithm as Nav2 Theta Star).
+- **Lazy Theta**: Uses lazy line-of-sight checking to reduce computational overhead.
 
 - **Cost-aware planning**: Accounts for costmap traversal costs when evaluating paths.
 
@@ -95,7 +95,7 @@ Special thanks to the authors and developers of the referenced algorithms, resea
 > [!NOTE]
 > the **nav2_lazy_theta_planner** is now being used as the default planner of MoboBot while performing navigation using Nav2
 
-[MoboBot](https://github.com/robocre8/mobo_bot) is a ROS2-based mobile robot developed by [samuko-things](https://github.com/samuko-things) under [robocre8](https://github.com/robocre8). Pls check it out also
+[MoboBot](https://github.com/robocre8/mobo_bot/tree/jazzy) is a ROS2-based mobile robot developed by [samuko-things](https://github.com/samuko-things) under [robocre8](https://github.com/robocre8). Pls check it out also
 
 ---
 
